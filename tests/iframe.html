@@ -1,0 +1,72 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>MAUI iframe integration test</title>
+<output>Running</output>
+<script type="module">
+  import { invoke } from "../platforms/web/index.js";
+
+  const output = document.querySelector("output");
+  const call = async (op, args = {}) =>
+    JSON.parse(await invoke(JSON.stringify({ id: 1, op, ...args })));
+  const check = (value, error) => {
+    if (!value) throw Error(error);
+  };
+  async function next(kind) {
+    for (;;) {
+      const event = await call("event");
+      if (event.kind === kind) return event.data;
+    }
+  }
+  async function checkPage(expected) {
+    await call("html", { html: "<title>Inbox</title>" });
+    await next("finished");
+    await call("eval", { source: "Inbox.postMessage(document.title)" });
+    const message = await next("message");
+    check(message.origin === location.origin, "Unexpected message origin");
+    check(message.name === "Inbox" && message.message === expected, "Unexpected channel or title");
+  }
+  async function run() {
+    await call("create", {
+      background: [255, 255, 255, 255],
+      iframe: { title: "Inbox", referrerPolicy: "no-referrer" },
+      bridge: await (await fetch("../src/channel.js")).text(),
+      javascript: true, navigationOrigins: [], channels: ["Inbox"],
+      messageOrigins: [location.origin], console: false,
+    });
+    const frame = document.querySelector("iframe");
+    check(frame.title === "Inbox" && frame.referrerPolicy === "no-referrer", "Missing iframe options");
+    await checkPage("Inbox");
+    const evaluate = (source) => call("eval", {source});
+    await evaluate("void Inbox.call({key:3}).then(x=>window.result=x)");
+    const {request, message} = await next("message");
+    check(request && message.key === 3, "Missing request ID or payload");
+    const resolve = "__mauiChannels.settle(" + JSON.stringify(request) + ",true,42)";
+    check(await evaluate(resolve), "Reply was not delivered");
+    check(await evaluate("result") === 42, "Promise was not resolved");
+    check(!await evaluate(resolve), "Reply was delivered twice");
+    await evaluate("void Inbox.call(null).catch(e=>window.failure=e.message)");
+    const second = await next("message");
+    await evaluate("__mauiChannels.settle(" + JSON.stringify(second.request) + ",false,'Denied')");
+    check(await evaluate("failure") === "Denied", "Exception was lost");
+    await call("scripts", { start: "", end: "document.title = 'Updated'" });
+    await checkPage("Updated");
+    await call("scripts", { start: "", end: "" });
+    await checkPage("Inbox");
+    check(!await evaluate(resolve), "An old document reply was accepted");
+    check(await evaluate("__mauiChannels.configure('Inbox',false)"), "Channel removal failed");
+    check(await evaluate("typeof Inbox==='undefined'"), "Channel was still installed");
+    check(await evaluate("__mauiChannels.configure('Inbox',true)"), "Channel installation failed");
+    await call("popups",{enabled:true});
+    check(frame.sandbox.contains("allow-popups"), "Popup policy was ignored");
+    await call("javascript",{enabled:false});
+    check(!frame.sandbox.contains("allow-scripts"), "JavaScript policy was ignored");
+    const pending = call("event").then(() => false, () => true);
+    await call("close");
+    check(await pending && !frame.isConnected, "Closing the view left a pending operation");
+  }
+  const timeout = new Promise((_, reject) => setTimeout(() => reject(Error("Timeout")), 5000));
+  Promise.race([run(), timeout]).then(
+    () => { output.value = "Passed"; },
+    (error) => { output.value = String(error); },
+  );
+</script>

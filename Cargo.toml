@@ -1,0 +1,58 @@
+[package]
+name = "maui_webview"
+version = "1.0.0"
+edition = "2024"
+rust-version = "1.97"
+description = "Embedded browser views and offscreen web sessions for MAUI"
+license = "MIT"
+homepage = "https://maui.rs"
+repository = "https://github.com/maui-rs/maui_webview"
+keywords = ["maui", "webview"]
+exclude = ["/example", "/.github"]
+
+[package.metadata.maui]
+org = "rs.maui"
+platforms = ["macos", "windows", "linux", "freebsd", "ios", "android", "ohos", "web"]
+
+[package.metadata.maui.plugin.android]
+dependencies = ["androidx.webkit:webkit:1.14.0"]
+
+[package.metadata.maui.plugin.ohos]
+view = true
+detach = true
+
+[dependencies]
+maui_plugin = { version = ">=0.9.14", features = ["host"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+anyhow = "1"
+maui = { version = ">=0.9.14", default-features = false, features = ["plugins"] }
+url = "2"
+base64 = "0.22"
+async-channel = "2"
+async-lock = "3"
+web-time = "1"
+
+[target.'cfg(any(target_os="windows", target_os="freebsd", all(target_os="linux",not(target_env="ohos"))))'.dependencies]
+wry = "0.55"
+raw-window-handle = "0.6"
+
+[target.'cfg(any(target_os="freebsd", all(target_os="linux",not(target_env="ohos"))))'.dependencies]
+gtk = "0.18"
+tempfile = "3"
+webkit2gtk = { version = "2", features = ["v2_38"] }
+cairo-rs = { version = "0.18", features = ["png"] }
+
+[target.'cfg(windows)'.dependencies]
+windows = "0.61"
+webview2-com = "0.38"
+
+[target.'cfg(all(target_arch="wasm32",target_os="unknown"))'.dependencies]
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+js-sys = "0.3"
+
+[dev-dependencies]
+futures-lite = "2"
+
+[workspace]
