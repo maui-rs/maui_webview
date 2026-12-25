@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=maui_webview_example
+Icon=maui_webview_example
+Exec=maui_webview_example
+Terminal=false
+Categories=Utility;

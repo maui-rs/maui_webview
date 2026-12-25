@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>MAUI WebView</title>
+    <style>
+      body {
+        font:
+          16px/1.6 system-ui,
+          sans-serif;
+        color: #142746;
+        margin: clamp(26px, 8vw, 80px);
+        max-width: 40rem;
+      }
+      h1 {
+        font-size: clamp(30px, 6vw, 54px);
+        line-height: 1.1;
+        letter-spacing: -0.04em;
+      }
+      small {
+        color: #2455ce;
+        font-weight: 700;
+        letter-spacing: 0.15em;
+      }
+      button {
+        padding: 12px 18px;
+        background: #2455ce;
+        color: white;
+        border: none;
+        border-radius: 10px;
+        font: inherit;
+        cursor: pointer;
+      }
+    </style>
+  </head>
+  <body>
+    <small>MAUI &nbsp; / &nbsp; WEBVIEW</small>
+    <h1>Inside the browser</h1>
+    <p>
+      This page is bundled with the app. Change its title here, then choose
+      <b>Get title</b> in the toolbar to read it from Rust.
+    </p>
+    <button
+      onclick="
+        document.title = 'Page ' + ++count;
+        this.textContent = document.title;
+      "
+    >
+      Change title
+    </button>
+    <script>
+      let count = 0;
+    </script>
+  </body>
+</html>
