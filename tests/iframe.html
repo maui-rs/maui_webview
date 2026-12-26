@@ -26,15 +26,26 @@
     check(message.name === "Inbox" && message.message === expected, "Unexpected channel or title");
   }
   async function run() {
-    await call("create", {
+    const options = {
       background: [255, 255, 255, 255],
       iframe: { title: "Inbox", referrerPolicy: "no-referrer" },
       bridge: await (await fetch("../src/channel.js")).text(),
       javascript: true, navigationOrigins: [], channels: ["Inbox"],
       messageOrigins: [location.origin], console: false,
-    });
+    };
+    await call("create", options);
     const frame = document.querySelector("iframe");
+    await call("create", options);
+    check(document.querySelectorAll("iframe").length === 1 && document.querySelector("iframe") === frame, "Retry created a second iframe");
     check(frame.title === "Inbox" && frame.referrerPolicy === "no-referrer", "Missing iframe options");
+    await call("place", { rect: [8, 9, 300, 200, 2], clip: [10, 20, 220, 130], layer: 4, focused: true });
+    check(frame.style.width === "300px" && frame.style.height === "200px", "Clipping resized the viewport");
+    check(frame.style.clipPath === "inset(20px 70px 50px 10px)", "Incorrect visible bounds");
+    check(frame.style.zIndex === "5" && document.activeElement === frame, "Incorrect layer or focus");
+    await call("place", { rect: [0, 0, 0, 0, 1] });
+    check(frame.style.display === "none" && document.activeElement !== frame, "Hidden frame retained focus");
+    await call("place", { rect: [0, 0, 300, 200, 1] });
+    check(frame.style.clipPath === "none" && frame.style.display === "block", "Stale clipping");
     await checkPage("Inbox");
     const evaluate = (source) => call("eval", {source});
     await evaluate("void Inbox.call({key:3}).then(x=>window.result=x)");
@@ -61,6 +72,7 @@
     await call("javascript",{enabled:false});
     check(!frame.sandbox.contains("allow-scripts"), "JavaScript policy was ignored");
     const pending = call("event").then(() => false, () => true);
+    await call("close");
     await call("close");
     check(await pending && !frame.isConnected, "Closing the view left a pending operation");
   }

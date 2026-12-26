@@ -51,6 +51,9 @@ interface Request {
   id: number
   op: string
   rect: number[]
+  clip?: number[]
+  layer?: number
+  focused?: boolean
   width:number
   height:number
   url: string
@@ -175,6 +178,11 @@ class Session {
   control: webview.WebviewController = new webview.WebviewController()
   x: number = 0
   y: number = 0
+  clipX: number=0
+  clipY: number=0
+  clipWidth: number=0
+  clipHeight: number=0
+  layer: number=0
   visible:boolean=false
   width: number = 0
   height: number = 0
@@ -233,9 +241,10 @@ class Session {
 struct WebSurface {
   @ObjectLink session: Session
   build() {
+    Stack({alignContent:Alignment.TopStart}) {
     Web({ src: '', controller: this.session.control })
       .width(Math.max(1, this.session.width)).height(Math.max(1, this.session.height))
-      .position({ x: this.session.x, y: this.session.y })
+      .position({ x: -this.session.clipX, y: -this.session.clipY })
       .visibility(this.session.visible ? Visibility.Visible : Visibility.Hidden)
       .fileAccess(false).domStorageAccess(true).javaScriptAccess(this.session.scripts)
       .allowWindowOpenMethod(this.session.popups)
@@ -295,6 +304,9 @@ struct WebSurface {
       .onProgressChange(e => { if (e) this.session.push('progress', e.newProgress / 100) })
       .onDownloadStart(e => { if (e) this.session.push('download', e.url) })
       .onErrorReceive(e => { if (e) this.session.push('error', e.error.getErrorInfo()) })
+    }.width(Math.max(1,this.session.clipWidth)).height(Math.max(1,this.session.clipHeight))
+      .clip(true).position({x:this.session.x+this.session.clipX,y:this.session.y+this.session.clipY})
+      .zIndex(this.session.layer).hitTestBehavior(this.session.visible ? HitTestMode.Default : HitTestMode.None)
   }
 }
 @Component
@@ -316,11 +328,13 @@ export function detach(): void {
 export async function invoke(method: string, args: Object[], context: common.UIAbilityContext, ui: UIContext): Promise<Object | null> {
   const r = args[0] as Request
   if (r.op === 'create') {
+    if (sessions.has(r.id)) return null
     sessions.set(r.id, new Session(r))
     AppStorage.setOrCreate(key, Array.from(sessions.values()))
     return null
   }
   const session = sessions.get(r.id)
+  if (!session && r.op === 'close') return null
   if (!session) throw new Error('WebView closed')
   if (r.op === 'close') {
     session.stop()
@@ -340,6 +354,13 @@ export async function invoke(method: string, args: Object[], context: common.UIA
     session.y = r.rect[1]
     session.width = r.rect[2]
     session.height = r.rect[3]
+    const clip = r.clip ?? [0,0,session.width,session.height]
+    session.clipX=clip[0]
+    session.clipY=clip[1]
+    session.clipWidth=clip[2]
+    session.clipHeight=clip[3]
+    session.layer=r.layer ?? 0
+    if (r.focused && session.visible) session.control.requestFocus()
     return null
   }
   if (r.op === 'event') {
@@ -378,7 +399,7 @@ export async function invoke(method: string, args: Object[], context: common.UIA
     }
     case 'pdf': {
       const pdf=await web.createPdf({width:8.27,height:11.69,marginTop:0,marginBottom:0,marginLeft:0,marginRight:0})
-      return base64.encodeToStringSync(pdf.pdfArrayBuffer())
+      return pdf.pdfArrayBuffer()
     }
     case 'archive': {
       const file=context.cacheDir+'/'+util.generateRandomUUID()+'.mht'
@@ -397,7 +418,7 @@ export async function invoke(method: string, args: Object[], context: common.UIA
             new Uint8Array(bytes).set(new Uint8Array(chunk,0,length),offset)
             offset+=length
           }
-          return base64.encodeToStringSync(new Uint8Array(bytes))
+          return bytes
         }finally{await fs.close(input)}
       } finally { if(fs.accessSync(file))await fs.unlink(file) }
     }
@@ -409,7 +430,7 @@ export async function invoke(method: string, args: Object[], context: common.UIA
         const size=(await pixels.getImageInfo()).size
         if(size.width*size.height>16777216 || !size.width || !size.height)throw new Error('Invalid viewport dimensions')
         const bytes=await packer.packToData(pixels,{format:'image/png',quality:100})
-        return base64.encodeToStringSync(new Uint8Array(bytes))
+        return bytes
       }finally{
         await pixels.release()
         await packer.release()
@@ -418,9 +439,9 @@ export async function invoke(method: string, args: Object[], context: common.UIA
     case 'load': {
       const headers: webview.WebHeader[] = []
       for (const name of Object.keys(r.headers)) headers.push({headerKey: name, headerValue: r.headers[name]})
-      if (r.body) {
+      if (args.length > 1) {
         if (headers.length) throw new Error('ArkWeb POST cannot include custom headers')
-        web.postUrl(r.url, new Uint8Array(r.body))
+        web.postUrl(r.url, new Uint8Array(args[1] as ArrayBuffer))
       } else web.loadUrl(r.url, headers)
       break
     }

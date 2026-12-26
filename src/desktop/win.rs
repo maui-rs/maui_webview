@@ -173,3 +173,57 @@ pub(super) fn observe(view: &wry::WebView, events: async_channel::Sender<Value>)
     }
     Ok(())
 }
+
+// Wry creates a dedicated child HWND for each WebView2 controller.
+fn container(view: &wry::WebView) -> Result<windows::Win32::Foundation::HWND> {
+    let mut window = windows::Win32::Foundation::HWND::default();
+    // SAFETY: the live controller writes one handle on its owning UI thread.
+    unsafe {
+        view.controller().ParentWindow(&mut window)?;
+    }
+    ensure!(!window.0.is_null(), "Missing WebView2 container");
+    Ok(window)
+}
+pub(super) fn clip(view: &wry::WebView, clip: Option<[f32; 4]>, scale: f32) -> Result<()> {
+    use windows::Win32::Graphics::Gdi::{CreateRectRgn, DeleteObject, SetWindowRgn};
+    let window = container(view)?;
+    let physical = |value: f32| (value * scale).round() as i32;
+    // SAFETY: a successful SetWindowRgn transfers ownership of the new region
+    // to Windows. On failure we still own it and must release it here.
+    unsafe {
+        let region = if let Some([x, y, w, h]) = clip {
+            let area = CreateRectRgn(physical(x), physical(y), physical(x + w), physical(y + h));
+            ensure!(!area.0.is_null(), "Cannot allocate WebView clip");
+            Some(area)
+        } else {
+            None
+        };
+        if SetWindowRgn(window, region, true) == 0 {
+            if let Some(area) = region {
+                let _ = DeleteObject(area.into());
+            }
+            anyhow::bail!("Could not clip WebView2");
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn raise(view: &wry::WebView) -> Result<()> {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        HWND_TOP, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos,
+    };
+    let window = container(view)?;
+    // SAFETY: only restack the live controller's child window.
+    unsafe {
+        SetWindowPos(
+            window,
+            Some(HWND_TOP),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE,
+        )?;
+    }
+    Ok(())
+}

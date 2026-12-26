@@ -244,3 +244,35 @@ pub(super) async fn filter(view: &wry::WebView, prefixes: &BTreeSet<String>) -> 
     }
     rx.recv().await?
 }
+
+fn container(view: &wry::WebView) -> Result<gtk::Widget> {
+    use gtk::prelude::WidgetExt;
+    view.webview()
+        .toplevel()
+        .context("Missing WebKitGTK child window")
+}
+pub(super) fn clip(view: &wry::WebView, clip: Option<[f32; 4]>, _scale: f32) -> Result<()> {
+    use gtk::prelude::WidgetExt;
+    // GDK accepts logical coordinates and applies the widget scale itself.
+    let region = clip.map(|[x, y, w, h]| {
+        let (left, top) = (x.round() as i32, y.round() as i32);
+        cairo::Region::create_rectangle(&cairo::RectangleInt::new(
+            left,
+            top,
+            (x + w).round() as i32 - left,
+            (y + h).round() as i32 - top,
+        ))
+    });
+    let window = container(view)?;
+    window.shape_combine_region(region.as_ref());
+    window.input_shape_combine_region(region.as_ref());
+    Ok(())
+}
+pub(super) fn raise(view: &wry::WebView) -> Result<()> {
+    use gtk::prelude::WidgetExt;
+    container(view)?
+        .window()
+        .context("WebKitGTK is not realized")?
+        .raise();
+    Ok(())
+}

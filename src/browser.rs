@@ -32,7 +32,7 @@ impl Drop for NavigationState {
         let Some(session) = self.owner.upgrade() else {
             return;
         };
-        if session.closed.get() {
+        if !session.lifetime.release.is_armed() {
             return;
         }
         let token = self.token;
@@ -304,8 +304,20 @@ impl Controller {
         self.unit("clearHistory", json!({})).await
     }
     async fn export(&self, op: &str) -> Result<Vec<u8>> {
-        let result = self.command(op, json!({})).await?;
-        let data = STANDARD.decode(result.as_str().context("Missing export bytes")?)?;
+        #[cfg(any(target_os = "android", target_env = "ohos"))]
+        let data = {
+            self.ready().await?;
+            self.0
+                .host
+                .transfer(json!({"op":op,"id":self.0.id}), &[])
+                .await?
+                .1
+        };
+        #[cfg(not(any(target_os = "android", target_env = "ohos")))]
+        let data = {
+            let result = self.command(op, json!({})).await?;
+            STANDARD.decode(result.as_str().context("Missing export bytes")?)?
+        };
         ensure!(!data.is_empty(), "Empty export");
         Ok(data)
     }
@@ -326,7 +338,11 @@ impl Controller {
         );
         #[cfg(not(target_os = "macos"))]
         ensure!(
-            self.0.rect.get().is_none(),
+            !self
+                .0
+                .overlay
+                .get()
+                .is_some_and(maui::NativeOverlay::is_visible),
             "Use MAUI layout to size a mounted view"
         );
         self.unit("viewport", json!({"width":width,"height":height}))

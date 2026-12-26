@@ -10,7 +10,9 @@ pub use browser::*;
 ))]
 mod desktop;
 use anyhow::{Context as _, Result, ensure};
-use maui::{App, AsyncApp, IntoElement, Styled, Window};
+#[cfg(target_os = "macos")]
+use maui::Styled;
+use maui::{App, AsyncApp, IntoElement, Window};
 use maui_plugin::Services;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -370,6 +372,7 @@ pub fn register(s: &mut Services) -> Result<(), &'static str> {
 #[derive(Clone)]
 pub struct Controller(Rc<Session>);
 struct Session {
+    events: maui_plugin::host::EventReader,
     host: bridge::Bridge,
     id: u32,
     app: AsyncApp,
@@ -378,13 +381,63 @@ struct Session {
     channels: std::cell::RefCell<BTreeSet<String>>,
     scripts: std::cell::RefCell<Vec<Script>>,
     changes: async_lock::Mutex<()>,
-    initialized: async_lock::Mutex<bool>,
-    closed: Cell<bool>,
+    lifetime: Lifetime,
+    // The release guard owns the attachment. A retained controller must not
+    // keep WKWebView in the window after close or plugin shutdown.
     #[cfg(target_os = "macos")]
-    view: maui::NativeView,
+    view: std::rc::Weak<std::cell::OnceCell<maui::NativeView>>,
     #[cfg(not(target_os = "macos"))]
-    rect: Cell<Option<[f32; 5]>>,
+    overlay: std::cell::OnceCell<maui::NativeOverlay>,
 }
+// Creation and destruction share one lock. If a future is dropped after
+// dispatch, the native operation may already have succeeded. The same id is
+// reused for a retry, and the release guard stays armed until confirmation.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    New,
+    Opening,
+    Ready,
+    Closing,
+}
+struct Lifetime {
+    phase: async_lock::Mutex<Phase>,
+    release: maui_plugin::host::Release,
+}
+impl Lifetime {
+    async fn ready(&self, create: impl Future<Output = Result<()>>) -> Result<()> {
+        let mut phase = self.phase.lock().await;
+        ensure!(
+            self.release.is_armed() && *phase != Phase::Closing,
+            "WebView closed"
+        );
+        if *phase != Phase::Ready {
+            *phase = Phase::Opening;
+            create.await?;
+            *phase = Phase::Ready;
+        }
+        Ok(())
+    }
+    async fn close(&self, close: impl Future<Output = Result<()>>) -> Result<()> {
+        let mut phase = self.phase.lock().await;
+        if !self.release.is_armed() {
+            return Ok(());
+        }
+        if *phase != Phase::New {
+            *phase = Phase::Closing;
+            close.await?;
+        }
+        self.release.disarm();
+        Ok(())
+    }
+}
+impl Drop for Lifetime {
+    fn drop(&mut self) {
+        if *self.phase.get_mut() == Phase::New {
+            self.release.disarm();
+        }
+    }
+}
+
 impl WebView {
     /// Clears the engine's shared website data without keeping a controller in the view.
     pub fn clear_data(
@@ -413,7 +466,15 @@ impl WebView {
         let id = NEXT.fetch_add(1, Ordering::Relaxed);
         options.validate()?;
         #[cfg(target_os = "macos")]
-        let view = {
+        let view = Rc::new(std::cell::OnceCell::new());
+        let release = self.host.release_session(
+            id,
+            cx.to_async(),
+            #[cfg(target_os = "macos")]
+            view.clone(),
+        )?;
+        #[cfg(target_os = "macos")]
+        {
             unsafe extern "C" {
                 fn maui_webview_create(args: *const std::ffi::c_char) -> *mut std::ffi::c_void;
             }
@@ -422,8 +483,9 @@ impl WebView {
             // The newly created, unattached view is retained by MAUI during attachment.
             let ptr = std::ptr::NonNull::new(unsafe { maui_webview_create(args.as_ptr()) })
                 .context("Unable to create WKWebView")?;
-            unsafe { maui::NativeView::new(ptr, _window, cx) }?
-        };
+            let attachment = unsafe { maui::NativeView::new(ptr, _window, cx) }?;
+            view.get_or_init(|| attachment);
+        }
         #[cfg(any(
             windows,
             target_os = "freebsd",
@@ -431,6 +493,7 @@ impl WebView {
         ))]
         desktop::create(id, &options, _window, cx)?;
         Ok(Controller(Rc::new(Session {
+            events: Default::default(),
             id,
             host: self.host.clone(),
             app: cx.to_async(),
@@ -439,104 +502,115 @@ impl WebView {
             scripts: std::cell::RefCell::new(options.scripts.clone()),
             changes: async_lock::Mutex::new(()),
             options,
-            initialized: async_lock::Mutex::new(cfg!(any(
-                target_os = "macos",
-                windows,
-                target_os = "freebsd",
-                all(target_os = "linux", not(target_env = "ohos"))
-            ))),
-            closed: Cell::new(false),
+            lifetime: Lifetime {
+                release,
+                phase: async_lock::Mutex::new(
+                    if cfg!(any(
+                        target_os = "macos",
+                        windows,
+                        target_os = "freebsd",
+                        all(target_os = "linux", not(target_env = "ohos"))
+                    )) {
+                        Phase::Ready
+                    } else {
+                        Phase::New
+                    },
+                ),
+            },
             #[cfg(target_os = "macos")]
-            view,
+            view: Rc::downgrade(&view),
             #[cfg(not(target_os = "macos"))]
-            rect: Cell::new(None),
+            overlay: Default::default(),
         })))
-    }
-}
-impl Drop for Session {
-    fn drop(&mut self) {
-        if self.closed.get() || !*self.initialized.get_mut() {
-            return;
-        }
-        let host = self.host.clone();
-        let id = self.id;
-        self.app
-            .spawn(async move |_| {
-                let _ = host.call(json!({"op":"close","id":id})).await;
-            })
-            .detach();
     }
 }
 impl Controller {
     pub fn element(&self) -> impl IntoElement {
         #[cfg(target_os = "macos")]
         {
-            self.0.view.clone().into_element().size_full()
+            self.0
+                .view
+                .upgrade()
+                .and_then(|view| view.get().cloned())
+                .map_or_else(|| maui::div().size_full(), IntoElement::into_element)
         }
         #[cfg(not(target_os = "macos"))]
         {
-            let this = self.clone();
-            maui::canvas(
-                |_, _, _| (),
-                move |bounds, _, window, cx| {
-                    let b = bounds.intersect(&window.content_mask().bounds);
-                    let rect = [
-                        b.origin.x.into(),
-                        b.origin.y.into(),
-                        f32::from(b.size.width).max(0.),
-                        f32::from(b.size.height).max(0.),
-                        window.scale_factor(),
-                    ];
-                    if this.0.closed.get() || this.0.rect.replace(Some(rect)) == Some(rect) {
-                        return;
-                    }
-                    cx.spawn(async move |_| {
-                        if this.command("place", json!({"rect":rect})).await.is_err() {
-                            this.0.rect.set(None)
+            self.0
+                .overlay
+                .get_or_init(|| {
+                    let weak = Rc::downgrade(&self.0);
+                    maui::NativeOverlay::new(move |placement| {
+                        let weak = weak.clone();
+                        async move {
+                            let Some(session) = weak.upgrade() else {
+                                return;
+                            };
+                            if !session.lifetime.release.is_armed() {
+                                return;
+                            }
+                            let args = match placement {
+                                Some(p) => json!({
+                                    "rect": p.frame(),
+                                    "clip": p.local_clip(),
+                                    "layer": p.layer,
+                                    "focused": p.focused,
+                                }),
+                                None => json!({"rect": [0, 0, 0, 0, 1]}),
+                            };
+                            let _ = Controller(session).unit("place", args).await;
                         }
                     })
-                    .detach()
-                },
-            )
-            .size_full()
+                })
+                .clone()
         }
     }
-    async fn command(&self, op: &str, mut args: Value) -> Result<Value> {
-        ensure!(!self.0.closed.get(), "WebView closed");
-        {
-            let mut ready = self.0.initialized.lock().await;
-            if !*ready {
+    async fn ready(&self) -> Result<()> {
+        self.0
+            .lifetime
+            .ready(async {
                 self.0.host.call(self.0.options.args(self.0.id)?).await?;
-                *ready = true;
-            }
-        }
-        ensure!(!self.0.closed.get(), "WebView closed");
+                Ok(())
+            })
+            .await
+    }
+    async fn command(&self, op: &str, mut args: Value) -> Result<Value> {
+        self.ready().await?;
         args["op"] = op.into();
         args["id"] = self.0.id.into();
         self.0
             .host
             .call(args)
             .await
-            .map_err(|error| anyhow::anyhow!("WebView {op} failed: {error}"))
+            .with_context(|| format!("WebView {op} failed"))
     }
     async fn unit(&self, op: &str, args: Value) -> Result<()> {
         self.command(op, args).await?;
         Ok(())
     }
+    /// True after close, plugin shutdown or loss of the owning native host.
+    pub fn is_closed(&self) -> bool {
+        !self.0.lifetime.release.is_armed()
+    }
     pub async fn close(&self) -> Result<()> {
-        let ready = *self.0.initialized.lock().await;
-        if !self.0.closed.replace(true) && ready {
-            self.0
-                .host
-                .call(json!({"id":self.0.id,"op":"close"}))
-                .await?;
-        }
-        Ok(())
+        self.0
+            .lifetime
+            .close(async {
+                self.0
+                    .host
+                    .call(json!({"id":self.0.id,"op":"close"}))
+                    .await?;
+                Ok(())
+            })
+            .await
     }
     pub async fn hide(&self) -> Result<()> {
         #[cfg(not(target_os = "macos"))]
         {
-            self.0.rect.set(None);
+            if let Some(overlay) = self.0.overlay.get() {
+                overlay.hide();
+                return Ok(());
+            }
             self.unit("place", json!({"rect":[0,0,0,0,1]})).await?
         }
         Ok(())
@@ -564,6 +638,18 @@ impl Controller {
             r.body.is_none() || Capabilities::current().post,
             "POST is unavailable on this engine"
         );
+        #[cfg(any(target_os = "android", target_env = "ohos"))]
+        if let Some(bytes) = &r.body {
+            self.ready().await?;
+            self.0
+                .host
+                .transfer(
+                    json!({"op":"load","id":self.0.id,"url":r.url,"headers":r.headers}),
+                    bytes,
+                )
+                .await?;
+            return Ok(());
+        }
         self.unit("load", serde_json::to_value(r)?).await
     }
     pub async fn html(&self, html: &str, base: Option<&str>) -> Result<()> {
@@ -626,7 +712,17 @@ impl Controller {
     }
     pub async fn next_event(&self) -> Result<Event> {
         loop {
-            let event = serde_json::from_value(self.command("event", json!({})).await?)?;
+            self.ready().await?;
+            let event = serde_json::from_value(
+                self.0
+                    .events
+                    .next(|| {
+                        let host = self.0.host.clone();
+                        let id = self.0.id;
+                        Box::pin(async move { host.call(json!({"op":"event","id":id})).await })
+                    })
+                    .await?,
+            )?;
             if self.0.options.accepts(&event, &self.0.channels.borrow()) {
                 return Ok(event);
             }
@@ -773,6 +869,72 @@ impl Controller {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn lifetime() -> (Services, Lifetime, Rc<Cell<u32>>) {
+        let host = Rc::new(maui_plugin::host::testing::MockHost::default());
+        let services = host.services();
+        let count = Rc::new(Cell::new(0));
+        let observed = count.clone();
+        let release = services
+            .bind_adapter(None)
+            .unwrap()
+            .release_on_drop("close", vec![], move |_| observed.set(observed.get() + 1))
+            .unwrap();
+        let lifetime = Lifetime {
+            phase: async_lock::Mutex::new(Phase::New),
+            release,
+        };
+        (services, lifetime, count)
+    }
+
+    #[test]
+    fn cancelled_or_failed_close_can_be_retried_without_reopening() {
+        let (_services, life, released) = lifetime();
+        futures_lite::future::block_on(async {
+            life.ready(async { Ok(()) }).await.unwrap();
+            let mut interrupted = Box::pin(life.close(std::future::pending()));
+            let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+            assert!(interrupted.as_mut().poll(&mut cx).is_pending());
+            drop(interrupted);
+            assert!(
+                life.ready(async { panic!("must not reopen") })
+                    .await
+                    .is_err()
+            );
+            assert!(
+                life.close(async { anyhow::bail!("host failed") })
+                    .await
+                    .is_err()
+            );
+            // Like the macOS attachment, the release callback owns a handle
+            // until close is confirmed, even if the controller outlives it.
+            assert_eq!(Rc::strong_count(&released), 2);
+            life.close(async { Ok(()) }).await.unwrap();
+            assert_eq!(Rc::strong_count(&released), 1);
+            life.close(async { panic!("duplicate close") })
+                .await
+                .unwrap();
+            drop(life);
+            assert_eq!(released.get(), 0);
+        });
+    }
+
+    #[test]
+    fn interrupted_creation_is_released_on_detach_and_unused_sessions_are_free() {
+        let (mut services, life, released) = lifetime();
+        let mut opening = Box::pin(life.ready(std::future::pending()));
+        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+        assert!(opening.as_mut().poll(&mut cx).is_pending());
+        drop(opening);
+        services.shutdown();
+        assert_eq!(released.get(), 1);
+        assert_eq!(Rc::strong_count(&released), 1);
+        drop(life);
+        assert_eq!(released.get(), 1);
+        let (_services, unused, released) = lifetime();
+        drop(unused);
+        assert_eq!(released.get(), 0);
+    }
+
     #[test]
     fn custom_schemes_are_scoped_to_registered_assets_and_hosts() {
         let mut options = Options::default();

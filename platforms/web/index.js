@@ -104,13 +104,23 @@ class Browser {
         return null;
       case "place": {
         const [x, y, w, h] = r.rect;
+        let clipPath = "none";
+        if (r.clip) {
+          const [left, top, width, height] = r.clip;
+          const inset = [top, w - left - width, h - top - height, left];
+          clipPath = "inset(" + inset.map(v => Math.max(0, v) + "px").join(" ") + ")";
+        }
         Object.assign(frame.style, {
           left: x + "px",
           top: y + "px",
           width: w + "px",
           height: h + "px",
           display: w && h ? "block" : "none",
+          zIndex: String(1 + (r.layer ?? 0)),
+          clipPath,
         });
+        if (r.focused && document.activeElement !== frame) frame.focus({ preventScroll: true });
+        if (!w || !h) frame.blur();
         return null;
       }
       case "event":
@@ -179,10 +189,11 @@ export async function invoke(input) {
   if (r.op === "create") {
     if (r.incognito || r.userAgent || r.navigationOrigins.length)
       throw Error("An iframe cannot enforce these options");
-    sessions.set(r.id, new Browser(r));
+    if (!sessions.has(r.id)) sessions.set(r.id, new Browser(r));
     return "null";
   }
   const browser = sessions.get(r.id);
+  if (!browser && r.op === "close") return "null";
   if (!browser) throw Error("WebView closed");
   return JSON.stringify(await browser.run(r));
 }

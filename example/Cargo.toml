@@ -14,12 +14,12 @@ width = 720
 height = 600
 
 [dependencies]
-maui = { version = ">=0.9.14", features = ["plugins"] }
-maui_platform = ">=0.9.14"
+maui = { version = ">=0.9.15", features = ["plugins"] }
+maui_platform = ">=0.9.15"
 maui_webview = { path = ".." }
 
 [build-dependencies]
-maui_build = ">=0.9.14"
+maui_build = ">=0.9.15"
 
 [profile.release]
 lto = "thin"

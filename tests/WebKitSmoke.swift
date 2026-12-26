@@ -51,7 +51,7 @@ private let complete: Completion = { token, result, error in
     ]
     let input: [String: Any] = [
       "id": 1, "javascript": true, "resources": resources, "customSchemes": ["app-test"],
-      "interceptDialogs": true,
+      "interceptDialogs": true, "incognito": true,
       "blockedPrefixes": ["https://blocked.invalid/"],
     ]
     let data = try JSONSerialization.data(withJSONObject: input)
@@ -94,6 +94,16 @@ private let complete: Completion = { token, result, error in
     let entries = restored["entries"] as! [String]
     precondition(entries[restored["current"] as! Int] == root)
     try await call("forgetState", ["token": 42])
+    precondition(!view.configuration.websiteDataStore.isPersistent)
+    let cookie = ["name": "sample", "value": "test", "domain": "example.invalid", "path": "/"]
+    try await call("setCookie", ["cookie": cookie])
+    try await call("clearCache")
+    let stored = try await call("cookies", ["url": "https://example.invalid/"]) as! [[String: Any]]
+    precondition(stored.contains { $0["name"] as? String == "sample" })
+    try await call("clearData")
+    let empty = try await call("cookies", ["url": "https://example.invalid/"]) as! [[String: Any]]
+    precondition(empty.isEmpty)
+    try await call("close")
     try await call("close")
     print("WebKit checks passed")
   }

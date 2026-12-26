@@ -18,7 +18,15 @@ fn send_resource(reply: wry::RequestAsyncResponder, item: Option<(&str, Vec<u8>)
     };
     reply.respond(response.expect("validated response"))
 }
+#[cfg(not(windows))]
+use unix as native;
+#[cfg(windows)]
+use win as native;
+
 struct Browser {
+    window: maui::AnyWindowHandle,
+    layer: Cell<Option<u64>>,
+    focused: Cell<bool>,
     filters: async_lock::Mutex<Option<BTreeSet<String>>>,
     pending: Rc<RefCell<BTreeMap<String, wry::RequestAsyncResponder>>>,
     popups: Rc<Cell<bool>>,
@@ -224,6 +232,9 @@ pub fn create(id: u32, options: &Options, window: &mut Window, _cx: &mut App) ->
         ))
     }
     let browser = Rc::new(Browser {
+        window: window.window_handle(),
+        layer: Cell::new(None),
+        focused: Cell::new(false),
         filters: async_lock::Mutex::new(
             (!options.blocked_prefixes.is_empty()).then(|| options.blocked_prefixes.clone()),
         ),
@@ -268,6 +279,15 @@ pub fn create(id: u32, options: &Options, window: &mut Window, _cx: &mut App) ->
 }
 pub async fn invoke(r: Value) -> Result<Value> {
     let id = r["id"].as_u64().context("Missing id")? as u32;
+    if r["op"] == "close" {
+        if let Some(browser) = VIEWS.with_borrow_mut(|views| views.remove(&id)) {
+            browser.events.close();
+            for job in browser.pending.take().into_values() {
+                send_resource(job, None)
+            }
+        }
+        return Ok(Value::Null);
+    }
     let browser = VIEWS
         .with_borrow(|views| views.get(&id).cloned())
         .context("WebView closed")?;
@@ -290,27 +310,52 @@ pub async fn invoke(r: Value) -> Result<Value> {
             let w = r["width"].as_u64().context("Missing width")? as f64;
             let h = r["height"].as_u64().context("Missing height")? as f64;
             view.set_visible(false)?;
+            browser.layer.set(None);
+            if browser.focused.replace(false) {
+                view.focus_parent()?;
+            }
             view.set_bounds(Rect {
                 position: LogicalPosition::new(0., 0.).into(),
                 size: LogicalSize::new(w, h).into(),
             })?;
         }
         "place" => {
-            let [x, y, w, h, _]: [f32; 5] = serde_json::from_value(r["rect"].clone())?;
-            if w > 0. && h > 0. {
+            let [x, y, width, height, scale]: [f32; 5] = serde_json::from_value(r["rect"].clone())?;
+            let visible = width > 0. && height > 0.;
+            if visible {
                 view.set_bounds(Rect {
                     position: LogicalPosition::new(x, y).into(),
-                    size: LogicalSize::new(w, h).into(),
-                })?
+                    size: LogicalSize::new(width, height).into(),
+                })?;
+                // Keep the page's layout viewport intact while scrolling its parent.
+                let clip: Option<[f32; 4]> = serde_json::from_value(r["clip"].clone())?;
+                native::clip(view, clip.filter(|c| *c != [0., 0., width, height]), scale)?;
             }
-            view.set_visible(w > 0. && h > 0.)?
-        }
-        "close" => {
-            browser.events.close();
-            for job in browser.pending.take().into_values() {
-                send_resource(job, None)
+            let layer = visible.then(|| r["layer"].as_u64().unwrap_or_default());
+            if browser.layer.replace(layer) != layer {
+                view.set_visible(visible)?;
+                if visible {
+                    let mut siblings = VIEWS.with_borrow(|views| {
+                        views
+                            .values()
+                            .filter(|v| v.window == browser.window)
+                            .filter_map(|v| Some((v.layer.get()?, v.clone())))
+                            .collect::<Vec<_>>()
+                    });
+                    siblings.sort_by_key(|(z, _)| *z);
+                    for (_, sibling) in siblings {
+                        native::raise(&sibling.view)?;
+                    }
+                }
             }
-            VIEWS.with_borrow_mut(|views| views.remove(&id));
+            let focused = visible && r["focused"] == true;
+            if browser.focused.replace(focused) != focused {
+                if focused {
+                    view.focus()?
+                } else {
+                    view.focus_parent()?
+                }
+            }
         }
         "popups" => browser.popups.set(r["enabled"] == true),
         "resource" => {

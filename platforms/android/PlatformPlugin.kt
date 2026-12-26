@@ -29,7 +29,9 @@ import rs.maui.generated.MauiPluginHost
 object PlatformPlugin {
     fun attach() {
         MauiPluginHost.register("maui_webview") { activity, _, args, finish ->
-            invoke(activity, args.getJSONObject(0), finish)
+            val request = args.getJSONObject(0)
+            if (args.length() > 1) request.put("body", args.get(1))
+            invoke(activity, request, finish)
         }
     }
 
@@ -44,8 +46,7 @@ object PlatformPlugin {
         val id = r.getInt("id")
         when (r.getString("op")) {
             "create" -> {
-                check(!sessions.containsKey(id))
-                sessions[id] = Browser(a, r)
+                sessions.getOrPut(id) { Browser(a, r) }
                 done(null, null)
             }
             "close" -> {
@@ -58,7 +59,6 @@ object PlatformPlugin {
 
     private fun JSONArray.strings() = (0 until length()).map { getString(it) }.toSet()
 
-    private fun JSONArray.bytes() = ByteArray(length()) { getInt(it).toByte() }
 
     private class Browser(private val activity: Activity, val options: JSONObject) {
         private val web = WebView(activity)
@@ -167,10 +167,10 @@ object PlatformPlugin {
         private fun export(done: (Any?, String?) -> Unit, bytes: () -> ByteArray) {
             Thread {
                     try {
-                        val data = Base64.encodeToString(bytes(), Base64.NO_WRAP)
+                        val data = bytes()
                         main.post { done(data, null) }
                     } catch (e: Exception) {
-                        main.post { done(null, e.message ?: "Export failed") }
+                        main.post { done(null, MauiPluginHost.failure(e)) }
                     }
                 }
                 .start()
@@ -651,6 +651,14 @@ object PlatformPlugin {
                             leftMargin = px(0)
                             topMargin = px(1)
                         }
+                    val clip = r.optJSONArray("clip")
+                    if (clip != null) {
+                        fun local(i: Int) = (clip.getDouble(i) * rect.getDouble(4)).toInt()
+                        web.clipBounds = android.graphics.Rect(local(0), local(1), local(0)+local(2), local(1)+local(3))
+                    } else web.clipBounds = null
+                    web.translationZ = r.optInt("layer", 0).toFloat()
+                    if (r.optBoolean("focused") && !web.hasFocus()) web.requestFocus()
+                    if (px(2) == 0 || px(3) == 0) web.clearFocus()
                     web.visibility = if (px(2) > 0 && px(3) > 0) View.VISIBLE else View.INVISIBLE
                 }
                 "load" -> {
@@ -660,7 +668,7 @@ object PlatformPlugin {
                         require(headers.length() == 0) {
                             "Android POST cannot include custom headers"
                         }
-                        web.postUrl(url, r.getJSONArray("body").bytes())
+                        web.postUrl(url, r.get("body") as ByteArray)
                     } else
                         web.loadUrl(
                             url,
@@ -684,7 +692,7 @@ object PlatformPlugin {
                                 null,
                             )
                         } catch (e: Exception) {
-                            done(null, e.message)
+                            done(null, MauiPluginHost.failure(e))
                         }
                     }
                     return

@@ -543,6 +543,14 @@ private final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate, WKScr
         if web.superview !== container { container.addSubview(web) }
         web.frame = CGRect(x: rect[0], y: rect[1], width: rect[2], height: rect[3])
         web.isHidden = web.frame.isEmpty
+        web.layer.zPosition = CGFloat(r["layer"] as? Int ?? 0)
+        if let clip = r["clip"] as? [CGFloat], clip.count == 4 {
+          let shape = CAShapeLayer()
+          shape.path = CGPath(rect: CGRect(x: clip[0], y: clip[1], width: clip[2], height: clip[3]), transform: nil)
+          web.layer.mask = shape
+        } else { web.layer.mask = nil }
+        if web.isHidden { web.endEditing(true) }
+        else if r["focused"] as? Bool == true { web.becomeFirstResponder() }
     #endif
     case "viewport":
       guard web.superview == nil, let width = r["width"] as? CGFloat,
@@ -708,10 +716,7 @@ private final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate, WKScr
       let kinds: Set<String> =
         op == "clearData"
         ? WKWebsiteDataStore.allWebsiteDataTypes()
-        : [
-          WKWebsiteDataTypeDiskCache, WKWebsiteDataTypeMemoryCache,
-          WKWebsiteDataTypeOfflineWebApplicationCache,
-        ]
+        : [WKWebsiteDataTypeDiskCache, WKWebsiteDataTypeMemoryCache]
       store.removeData(ofTypes: kinds, modifiedSince: Date.distantPast) { done(nil, nil) }
       return
     case "cookies":
@@ -782,16 +787,16 @@ private func handle(_ r: [String: Any], _ done: @escaping Reply) throws {
         throw Failure.message("Invalid WebView call")
       }
       if op == "create" {
-        sessions[id] = Browser(r)
+        if sessions[id] == nil { sessions[id] = Browser(r) }
         done(nil, nil)
         return
       }
-      guard let session = sessions[id] else { throw Failure.message("WebView closed") }
       if op == "close" {
         sessions.removeValue(forKey: id)?.close()
         done(nil, nil)
         return
       }
+      guard let session = sessions[id] else { throw Failure.message("WebView closed") }
       try session.run(op, r, done)
     } catch { done(nil, error) }
   }

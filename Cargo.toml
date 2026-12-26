@@ -1,6 +1,6 @@
 [package]
 name = "maui_webview"
-version = "1.0.0"
+version = "1.0.1"
 edition = "2024"
 rust-version = "1.97"
 description = "Embedded browser views and offscreen web sessions for MAUI"
@@ -22,11 +22,11 @@ view = true
 detach = true
 
 [dependencies]
-maui_plugin = { version = ">=0.9.14", features = ["host"] }
+maui_plugin = { version = ">=0.9.15", features = ["host"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 anyhow = "1"
-maui = { version = ">=0.9.14", default-features = false, features = ["plugins"] }
+maui = { version = ">=0.9.15", default-features = false, features = ["plugins"] }
 url = "2"
 base64 = "0.22"
 async-channel = "2"
@@ -44,7 +44,7 @@ webkit2gtk = { version = "2", features = ["v2_38"] }
 cairo-rs = { version = "0.18", features = ["png"] }
 
 [target.'cfg(windows)'.dependencies]
-windows = "0.61"
+windows = { version = "0.61", features = ["Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging"] }
 webview2-com = "0.38"
 
 [target.'cfg(all(target_arch="wasm32",target_os="unknown"))'.dependencies]
@@ -53,6 +53,10 @@ wasm-bindgen-futures = "0.4"
 js-sys = "0.3"
 
 [dev-dependencies]
+maui_plugin = { version = ">=0.9.15", features = ["test-support"] }
 futures-lite = "2"
 
 [workspace]
+
+[build-dependencies]
+maui_plugin = { version = ">=0.9.15", features = ["swiftpm"] }
