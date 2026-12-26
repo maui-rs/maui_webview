@@ -1,3 +1,12 @@
+## 1.0.1
+
+- Retry failed closes and check session status with `is_closed()`. Unloading the plugin releases its sessions.
+- On macOS, closing a session releases its native view even if you keep the controller.
+- Keep web views in sync with layout and focus, and hide them on unmount.
+- Clip desktop web views during scrolling without resizing the page.
+- Resume the pending event read after cancelling a call to `next_event()`.
+- Transfer POST bodies, screenshots, PDFs and web archives as bytes on Android and HarmonyOS.
+
 ## 1.0.0
 
 - Added embedded browser sessions, HTML and URL loading, navigation and load events.

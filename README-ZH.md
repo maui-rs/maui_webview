@@ -2,7 +2,7 @@
 
 [English](https://github.com/maui-rs/maui_webview/blob/main/README.md) · 简体中文
 
-在 [MAUI](https://maui.rs) 界面中嵌入网页，通过 Rust 控制导航、加载内置 HTML、执行 JavaScript 和接收浏览器事件。
+嵌入网页，通过 Rust 控制导航、加载内置 HTML、执行 JavaScript 和接收浏览器事件。
 
 ## 开始使用
 
@@ -29,7 +29,7 @@ controller.html("<h1>Hello, MAUI</h1>", None).await?;
 
 支持 Android、iOS、macOS、Windows、Linux、FreeBSD、鸿蒙和 Web。
 
-将 `controller.element()` 加入布局。用 `load` 加载网址，`load_request` 设置请求头或 POST 数据，`next_event` 接收加载、标题和消息事件。移出布局时可用 `hide` 隐藏覆盖层，结束会话时调用 `close`。使用平台专有能力前先检查 `Capabilities::current()`。
+将 `controller.element()` 加入布局。用 `load` 加载网址，`load_request` 设置请求头或 POST 数据，`next_event` 接收加载、标题和消息事件。移出布局后视图自动隐藏，结束会话时调用 `close`。宿主重建后，如果 `is_closed()` 返回 `true`，请重新创建控制器。使用平台专有能力前先检查 `Capabilities::current()`。
 
 - Android 使用系统 WebView，加载网络页面需要 `android.permission.INTERNET`。鸿蒙使用 ArkWeb，需要 `ohos.permission.INTERNET`。这两个平台的 POST 请求不支持自定义请求头。
 - iOS 和 macOS 使用 WKWebView。Windows 需安装 WebView2 Runtime。Linux 和 FreeBSD 使用 GTK 3、WebKitGTK 4.1 及 X11。

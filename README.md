@@ -2,7 +2,7 @@
 
 English · [简体中文](https://github.com/maui-rs/maui_webview/blob/main/README-ZH.md)
 
-Display a web page inside a [MAUI](https://maui.rs) view. Navigate, load bundled HTML, run JavaScript and receive browser events from Rust.
+Display a web page in your app. Navigate, load bundled HTML, run JavaScript and receive browser events from Rust.
 
 ## Getting started
 
@@ -29,7 +29,7 @@ controller.html("<h1>Hello, MAUI</h1>", None).await?;
 
 This plugin supports Android, iOS, macOS, Windows, Linux, FreeBSD, HarmonyOS and Web.
 
-Add `controller.element()` to your layout. Use `load` for a URL, `load_request` for headers or POST data and `next_event` to receive load, title and message events. Use `hide` when taking an overlay out of the layout and `close` to end the session. Check `Capabilities::current()` before relying on a platform feature.
+Add `controller.element()` to your layout. Use `load` for a URL, `load_request` for headers or POST data and `next_event` to receive load, title and message events. Removing the element from the layout automatically hides the view. Call `close` to end the session. If the host was recreated and `is_closed()` returns `true`, create a new controller. Check `Capabilities::current()` before relying on a platform feature.
 
 - Android uses the system WebView and needs `android.permission.INTERNET` for remote pages. HarmonyOS uses ArkWeb and `ohos.permission.INTERNET`. These engines do not accept custom headers with POST.
 - iOS and macOS use WKWebView. Windows needs the WebView2 Runtime. Linux and FreeBSD use GTK 3 and WebKitGTK 4.1 with X11.
